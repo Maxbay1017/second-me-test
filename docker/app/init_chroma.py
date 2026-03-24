@@ -5,31 +5,31 @@ import sys
 # Add project root to path to import from lpm_kernel
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from lpm_kernel.api.services.user_llm_config_service import UserLLMConfigService
-from lpm_kernel.file_data.chroma_utils import detect_embedding_model_dimension, reinitialize_chroma_collections
-
 def init_chroma_db():
     chroma_path = os.getenv("CHROMA_PERSIST_DIRECTORY", "./data/chroma_db")
-    
+
     # ensure the directory is correct
     os.makedirs(chroma_path, exist_ok=True)
 
     # Get embedding model dimension from user config
+    dimension = 1536  # Default dimension
     try:
+        # Import here to avoid circular dependency at module load time
+        from lpm_kernel.api.services.user_llm_config_service import UserLLMConfigService
+        from lpm_kernel.file_data.chroma_utils import detect_embedding_model_dimension
+
         user_llm_config_service = UserLLMConfigService()
         user_llm_config = user_llm_config_service.get_available_llm()
-        
+
         if user_llm_config and user_llm_config.embedding_model_name:
             # Detect dimension based on model name
             dimension = detect_embedding_model_dimension(user_llm_config.embedding_model_name)
             print(f"Detected embedding dimension: {dimension} for model: {user_llm_config.embedding_model_name}")
         else:
             # Default to OpenAI dimension if no config found
-            dimension = 1536
             print(f"No embedding model configured, using default dimension: {dimension}")
     except Exception as e:
         # Default to OpenAI dimension if error occurs
-        dimension = 1536
         print(f"Error detecting embedding dimension, using default: {dimension}. Error: {e}")
 
     try:
@@ -47,7 +47,7 @@ def init_chroma_db():
                 if collection.metadata.get("dimension") != dimension:
                     print(f"Warning: Existing '{collection_name}' collection has dimension {collection.metadata.get('dimension')}, but current model requires {dimension}")
                     dimension_mismatch_detected = True
-            except ValueError:
+            except (ValueError, chromadb.errors.NotFoundError):
                 # Collection doesn't exist yet, will be created later
                 pass
         
@@ -66,7 +66,7 @@ def init_chroma_db():
                 # Verify dimension after possible reinitialization
                 if collection.metadata.get("dimension") != dimension:
                     print(f"Error: Collection '{collection_name}' still has incorrect dimension after reinitialization: {collection.metadata.get('dimension')} vs {dimension}")
-            except ValueError:
+            except (ValueError, chromadb.errors.NotFoundError):
                 # Create collection if it doesn't exist
                 collection = client.create_collection(
                     name=collection_name,

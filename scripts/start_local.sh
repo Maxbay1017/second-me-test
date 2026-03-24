@@ -4,15 +4,25 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/utils/logging.sh"
 
-# Activate Poetry virtual environment if available (but only if not already activated)
+# Activate virtual environment (uv or poetry)
 log_info "Setting up Python environment..."
 
 # Check if Python environment is already activated by looking for specific environment markers
 if [[ "$VIRTUAL_ENV" != "" ]]; then
     log_info "Python virtual environment already activated: $VIRTUAL_ENV"
 else
-    POETRY_ENV_PATH=""
-    if command -v poetry &>/dev/null; then
+    # Try uv virtual environment first (.venv is the default for uv)
+    if [ -d ".venv" ] && [ -f ".venv/bin/activate" ]; then
+        log_info "Activating uv virtual environment: .venv"
+        source ".venv/bin/activate"
+    elif [ -d ".venv" ] && command -v uv &>/dev/null; then
+        # uv venv exists but activate not found, uv handles this differently
+        log_info "Using uv virtual environment: .venv"
+        export VIRTUAL_ENV="$(pwd)/.venv"
+        export PATH="$(pwd)/.venv/bin:$PATH"
+    # Fallback to poetry if uv not used
+    elif command -v poetry &>/dev/null; then
+        POETRY_ENV_PATH=""
         POETRY_ENV_PATH=$(poetry env info -p 2>/dev/null)
         if [ -n "$POETRY_ENV_PATH" ] && [ -f "$POETRY_ENV_PATH/bin/activate" ]; then
             log_info "Activating Poetry virtual environment: $POETRY_ENV_PATH"
@@ -27,7 +37,7 @@ else
             fi
         fi
     else
-        log_warning "Poetry is not installed. Some dependencies might be missing."
+        log_warning "No virtual environment found (tried .venv and poetry). Some dependencies might be missing."
     fi
 fi
 

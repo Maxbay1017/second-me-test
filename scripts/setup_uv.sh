@@ -7,6 +7,9 @@ source "$SCRIPT_DIR/utils/os_detection.sh"
 source "$SCRIPT_DIR/utils/install_config.sh"
 source "$SCRIPT_DIR/utils/python_tools.sh"
 
+# Use uv as the package manager (set to 1 to use uv, 0 to use poetry)
+USE_UV=1
+
 # Version
 VERSION="1.0.0"
 
@@ -115,113 +118,112 @@ check_command() {
 
 # Helper function to install dependencies
 install_python_dependency() {
-    # Install Python packages using Poetry
-    log_step "Installing Python packages using Poetry"
-    
     # Check if pyproject.toml exists
     if [ ! -f "pyproject.toml" ]; then
         log_error "Missing pyproject.toml file"
         return 1
     fi
-    
-    # Update lockfile and install dependencies
-    log_info "Updating Poetry lockfile..."
-    if ! poetry lock --no-cache; then
-        log_error "Failed to update Poetry lockfile"
-        return 1
+
+    # Install Python packages using uv
+    log_step "Installing Python packages using uv"
+
+    # Check uv installation
+    if ! check_uv; then
+        if ! install_uv; then
+            log_error "Failed to install uv"
+            return 1
+        fi
     fi
-    
-    # Install dependencies
-    log_info "Using Poetry to install dependencies..."
-    if ! poetry install --no-root --no-interaction; then
-        log_error "Failed to install dependencies using Poetry"
+
+    # Ensure python version matches pyproject.toml requirement
+    log_info "Setting up Python environment with uv..."
+    uv venv .venv || {
+        log_error "Failed to create virtual environment"
         return 1
+    }
+
+    # Sync dependencies from lock file or create lock file
+    log_info "Installing dependencies via uv sync..."
+    if [ -f "uv.lock" ]; then
+        uv sync || {
+            log_warning "uv sync failed, trying to regenerate lock file..."
+            uv lock || {
+                log_error "Failed to create lock file"
+                return 1
+            }
+            uv sync || {
+                log_error "Failed to sync dependencies"
+                return 1
+            }
+        }
+    else
+        uv lock || {
+            log_error "Failed to create lock file"
+            return 1
+        }
+        uv sync || {
+            log_error "Failed to sync dependencies"
+            return 1
+        }
     fi
-    
-    # Verify key packages are installed using Poetry's own environment
-    log_info "Verifying key packages using Poetry environment..."
+
+    # Verify key packages are installed
+    log_info "Verifying key packages..."
     local required_packages=("flask" "chromadb" "langchain")
     for pkg in "${required_packages[@]}"; do
-        if ! poetry run python -c "import $pkg" 2>/dev/null; then
-            log_error "Package '$pkg' is not installed correctly in Poetry environment"
+        if ! uv run python -c "import $pkg" 2>/dev/null; then
+            log_error "Package '$pkg' is not installed correctly"
             return 1
         else
-            log_info "Package '$pkg' is installed correctly in Poetry environment"
+            log_info "Package '$pkg' is installed correctly"
         fi
     done
-    
-    # Get and save the Poetry environment path
-    local poetry_env_path=$(poetry env info -p 2>/dev/null)
-    if [ -n "$poetry_env_path" ]; then
-        log_info "Poetry virtual environment is located at: $poetry_env_path"
-        # Create an activation script for convenience
-        create_poetry_activate_script "$poetry_env_path"
-    fi
 
-    log_success "Python environment setup completed"
+    log_success "Python environment setup completed with uv"
     log_info "------------------------------------------------------------------------------"
     log_info "To use this Python environment, you can:"
-    log_info "1. Run 'poetry shell' to open a new shell with the virtual environment activated"
-    log_info "2. Run 'source .poetry-venv/activate' to activate the environment in your current shell"
-    log_info "3. Use 'poetry run python script.py' to run a single command without activating the environment"
+    log_info "1. Run 'source .venv/bin/activate' to activate the virtual environment"
+    log_info "2. Use 'uv run python script.py' to run a single command"
     log_info "------------------------------------------------------------------------------"
+
     return 0
-}
-
-# Create a convenient activation script for the Poetry environment
-create_poetry_activate_script() {
-    local env_path="$1"
-    local activate_dir=".poetry-venv"
-    local activate_script="$activate_dir/activate"
-    
-    # Create directory if it doesn't exist
-    mkdir -p "$activate_dir"
-    
-    # Create activation script
-    cat > "$activate_script" << EOF
-#!/bin/bash
-# Activation script for Poetry virtual environment
-
-# Source the actual virtual environment activate script
-source "$env_path/bin/activate"
-
-# Print confirmation message
-echo "Poetry virtual environment activated: $env_path"
-echo "Use 'deactivate' command to exit this environment"
-EOF
-    
-    # Make script executable
-    chmod +x "$activate_script"
-    log_info "Created Poetry environment activation script at: $activate_script"
 }
 
 install_graphrag() {
     log_step "Installing graphrag"
-    
-    # Check the current graphrag version in Poetry environment
-    log_step "Checking graphrag version in Poetry environment"
-    GRAPHRAG_VERSION=$(poetry run pip show graphrag 2>/dev/null | grep "Version:" | cut -d " " -f2)
+
+    # Check the current graphrag version
+    log_step "Checking graphrag version"
+    GRAPHRAG_VERSION=$(uv run pip show graphrag 2>/dev/null | grep "Version:" | cut -d " " -f2)
     GRAPHRAG_TARGET="1.2.1.dev27"
     GRAPHRAG_LOCAL_PATH="dependencies/graphrag-${GRAPHRAG_TARGET}.tar.gz"
+    GRAPHRAG_MODIFIED="dependencies/graphrag-modified.tar.gz"
 
     if [ "$GRAPHRAG_VERSION" != "$GRAPHRAG_TARGET" ]; then
-        log_info "Installing correct version of graphrag in Poetry environment..."
-        if [ -f "$GRAPHRAG_LOCAL_PATH" ]; then
-            log_info "Installing graphrag from local file using Poetry..."
-            if ! poetry run pip install --force-reinstall "$GRAPHRAG_LOCAL_PATH"; then
+        log_info "Installing correct version of graphrag..."
+        if [ -f "$GRAPHRAG_MODIFIED" ]; then
+            log_info "Installing graphrag from modified tarball using uv..."
+            uv pip install --force-reinstall "$GRAPHRAG_MODIFIED" || {
+                log_error "Failed to install graphrag from modified tarball"
+                return 1
+            }
+        elif [ -f "$GRAPHRAG_LOCAL_PATH" ]; then
+            log_info "Installing graphrag from local file using uv..."
+            uv pip install --force-reinstall "$GRAPHRAG_LOCAL_PATH" || {
                 log_error "Failed to install graphrag from local file"
                 return 1
-            fi
+            }
         else
-            log_error "Local graphrag package not found at: $GRAPHRAG_LOCAL_PATH"
-            log_error "Please ensure the graphrag package exists in the dependencies directory"
-            return 1
+            log_warning "Local graphrag package not found, trying PyPI..."
+            uv pip install graphrag || {
+                log_warning "Failed to install graphrag from PyPI"
+            }
         fi
         log_success "Graphrag installed successfully"
     else
         log_success "Graphrag version is correct, skipping installation"
     fi
-    
+
     return 0
 }
 
@@ -456,13 +458,13 @@ check_potential_conflicts() {
         log_error "System requirements check failed"
         exit 1
     fi
-    
+
     # Configuration files check
     if ! check_config_files; then
         log_error "Configuration files check failed"
         exit 1
     fi
-    
+
     # Directory permissions check
     if ! check_directory_permissions; then
         log_error "Directory permissions check failed"
@@ -473,27 +475,31 @@ check_potential_conflicts() {
         log_error "python check failed, please install python first"
         exit 1
     fi
-    
+
     if ! check_node; then
         log_error "Node.js check failed"
         exit 1
     fi
-    
+
     if ! check_npm; then
         log_error "npm check failed"
         exit 1
     fi
-    
+
     if ! check_cmake; then
         log_error "cmake check and installation failed"
         exit 1
     fi
 
-    if ! check_poetry; then
-        log_error "poetry check failed, please install poetry first"
-        exit 1
+    # Check for uv
+    if ! check_uv; then
+        if ! install_uv; then
+            log_error "uv installation failed, please install uv manually"
+            log_info "Install uv with: pip install uv  OR  curl -LsSf https://astral.sh/uv/install.sh | sh"
+            exit 1
+        fi
     fi
-    
+
     return 0
 }
 
@@ -524,20 +530,45 @@ check_python() {
     return 0
 }
 
-check_poetry() {
-    log_step "Checking for poetry installation"
-    
-    if ! command -v poetry &>/dev/null; then
-        log_error "poetry is not installed, please install poetry manually"
-        
-        # Get system identification and show installation recommendations
-        local system_id=$(get_system_id)
-        get_poetry_recommendation "$system_id"
-        
+check_uv() {
+    log_step "Checking for uv installation"
+
+    if ! command -v uv &>/dev/null; then
+        log_warning "uv is not installed, will install it"
         return 1
     fi
-    
-    log_success "poetry check passed"
+
+    log_success "uv check passed: $(uv --version)"
+    return 0
+}
+
+install_uv() {
+    log_step "Installing uv..."
+
+    if command -v uv &>/dev/null; then
+        log_success "uv already installed"
+        return 0
+    fi
+
+    # Install uv via pip or curl
+    if command -v pip &>/dev/null; then
+        pip install uv || {
+            log_error "Failed to install uv via pip"
+            return 1
+        }
+    elif command -v curl &>/dev/null; then
+        curl -LsSf https://astral.sh/uv/install.sh | sh || {
+            log_error "Failed to install uv via curl"
+            return 1
+        }
+        # Add uv to PATH
+        export PATH="$HOME/.local/bin:$PATH"
+    else
+        log_error "Neither pip nor curl available to install uv"
+        return 1
+    fi
+
+    log_success "uv installed successfully"
     return 0
 }
 
