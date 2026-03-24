@@ -80,3 +80,4 @@ scripts/check_cuda_status.ps1
 scripts/test_cuda_detection.bat
 .env
 .gpu_selected
+.gstack/

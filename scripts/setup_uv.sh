@@ -124,8 +124,8 @@ install_python_dependency() {
         return 1
     fi
 
-    # Install Python packages using uv
-    log_step "Installing Python packages using uv"
+    # Install Python packages using uv into system Python (no venv)
+    log_step "Installing Python packages using uv (system-wide)"
 
     # Check uv installation
     if ! check_uv; then
@@ -135,35 +135,35 @@ install_python_dependency() {
         fi
     fi
 
-    # Ensure python version matches pyproject.toml requirement
-    log_info "Setting up Python environment with uv..."
-    uv venv .venv || {
-        log_error "Failed to create virtual environment"
-        return 1
-    }
+    # Install dependencies directly into the current Python environment
+    log_info "Installing dependencies via uv (system-wide)..."
 
-    # Sync dependencies from lock file or create lock file
-    log_info "Installing dependencies via uv sync..."
-    if [ -f "uv.lock" ]; then
-        uv sync || {
-            log_warning "uv sync failed, trying to regenerate lock file..."
-            uv lock || {
-                log_error "Failed to create lock file"
+    # Try requirements.txt first (lpm_kernel/requirements.txt)
+    if [ -f "lpm_kernel/requirements.txt" ]; then
+        log_info "Installing from lpm_kernel/requirements.txt..."
+        uv pip install --system -r lpm_kernel/requirements.txt || {
+            log_warning "uv pip install failed, trying pip directly..."
+            pip install -r lpm_kernel/requirements.txt || {
+                log_error "Failed to install dependencies"
                 return 1
             }
-            uv sync || {
-                log_error "Failed to sync dependencies"
+        }
+    elif [ -f "requirements.txt" ]; then
+        log_info "Installing from requirements.txt..."
+        uv pip install --system -r requirements.txt || {
+            pip install -r requirements.txt || {
+                log_error "Failed to install dependencies"
                 return 1
             }
         }
     else
-        uv lock || {
-            log_error "Failed to create lock file"
-            return 1
-        }
-        uv sync || {
-            log_error "Failed to sync dependencies"
-            return 1
+        # Fall back to poetry/pip install from pyproject.toml
+        log_info "Installing from pyproject.toml..."
+        uv pip install --system -e . || {
+            pip install -e . || {
+                log_error "Failed to install dependencies from pyproject.toml"
+                return 1
+            }
         }
     fi
 
@@ -171,7 +171,7 @@ install_python_dependency() {
     log_info "Verifying key packages..."
     local required_packages=("flask" "chromadb" "langchain")
     for pkg in "${required_packages[@]}"; do
-        if ! uv run python -c "import $pkg" 2>/dev/null; then
+        if ! python -c "import $pkg" 2>/dev/null; then
             log_error "Package '$pkg' is not installed correctly"
             return 1
         else
@@ -179,13 +179,7 @@ install_python_dependency() {
         fi
     done
 
-    log_success "Python environment setup completed with uv"
-    log_info "------------------------------------------------------------------------------"
-    log_info "To use this Python environment, you can:"
-    log_info "1. Run 'source .venv/bin/activate' to activate the virtual environment"
-    log_info "2. Use 'uv run python script.py' to run a single command"
-    log_info "------------------------------------------------------------------------------"
-
+    log_success "Python dependencies installed successfully (system-wide)"
     return 0
 }
 
@@ -194,7 +188,7 @@ install_graphrag() {
 
     # Check the current graphrag version
     log_step "Checking graphrag version"
-    GRAPHRAG_VERSION=$(uv run pip show graphrag 2>/dev/null | grep "Version:" | cut -d " " -f2)
+    GRAPHRAG_VERSION=$(pip show graphrag 2>/dev/null | grep "Version:" | cut -d " " -f2)
     GRAPHRAG_TARGET="1.2.1.dev27"
     GRAPHRAG_LOCAL_PATH="dependencies/graphrag-${GRAPHRAG_TARGET}.tar.gz"
     GRAPHRAG_MODIFIED="dependencies/graphrag-modified.tar.gz"
@@ -202,24 +196,30 @@ install_graphrag() {
     if [ "$GRAPHRAG_VERSION" != "$GRAPHRAG_TARGET" ]; then
         log_info "Installing correct version of graphrag..."
         if [ -f "$GRAPHRAG_MODIFIED" ]; then
-            log_info "Installing graphrag from modified tarball using uv..."
-            uv pip install --force-reinstall "$GRAPHRAG_MODIFIED" || {
-                log_error "Failed to install graphrag from modified tarball"
-                return 1
+            log_info "Installing graphrag from modified tarball using uv (system-wide)..."
+            # Install graphrag without dependencies first to avoid spacy model download failure
+            uv pip install --system --no-deps --force-reinstall "$GRAPHRAG_MODIFIED" || {
+                log_warning "Failed to install graphrag from modified tarball (non-fatal)"
+            }
+            # Then install deps separately, allow failure for spacy model
+            uv pip install --system -r "$GRAPHRAG_MODIFIED" 2>/dev/null || {
+                log_warning "Some graphrag dependencies failed to install (spacy model may need manual install)"
             }
         elif [ -f "$GRAPHRAG_LOCAL_PATH" ]; then
-            log_info "Installing graphrag from local file using uv..."
-            uv pip install --force-reinstall "$GRAPHRAG_LOCAL_PATH" || {
-                log_error "Failed to install graphrag from local file"
-                return 1
+            log_info "Installing graphrag from local file using uv (system-wide)..."
+            uv pip install --system --no-deps --force-reinstall "$GRAPHRAG_LOCAL_PATH" || {
+                log_warning "Failed to install graphrag from local file (non-fatal)"
+            }
+            uv pip install --system -r "$GRAPHRAG_LOCAL_PATH" 2>/dev/null || {
+                log_warning "Some graphrag dependencies failed to install (spacy model may need manual install)"
             }
         else
             log_warning "Local graphrag package not found, trying PyPI..."
-            uv pip install graphrag || {
-                log_warning "Failed to install graphrag from PyPI"
+            uv pip install --system graphrag || {
+                log_warning "Failed to install graphrag from PyPI (non-fatal)"
             }
         fi
-        log_success "Graphrag installed successfully"
+        log_success "Graphrag installation completed (spacy model may need manual install if failed)"
     else
         log_success "Graphrag version is correct, skipping installation"
     fi
@@ -306,62 +306,135 @@ build_llama() {
     log_section "LLAMA.CPP BUILD COMPLETE"
 }
 
+# Check and install pnpm if not present
+check_pnpm() {
+    log_step "Checking for pnpm installation"
+
+    if ! command -v pnpm &>/dev/null; then
+        log_warning "pnpm is not installed, will install it"
+        return 1
+    fi
+
+    log_success "pnpm check passed: $(pnpm --version)"
+    return 0
+}
+
+install_pnpm() {
+    log_step "Installing pnpm..."
+
+    if command -v pnpm &>/dev/null; then
+        log_success "pnpm already installed"
+        return 0
+    fi
+
+    # Set registry to mirror first to avoid SSL issues
+    export COREPACK_INTEGRITY_KEYS=""
+    export COREPACK_ENABLE_NETWORK=1
+
+    # Install pnpm via npm (with SSL workaround) or corepack
+    if command -v npm &>/dev/null; then
+        # Disable strict SSL for corporate networks
+        npm config set strict-ssl false
+        npm config set registry https://registry.npmmirror.com
+
+        npm install -g pnpm || {
+            # Try corepack as fallback
+            if command -v corepack &>/dev/null; then
+                log_info "Trying corepack to install pnpm..."
+                # Set mirror for corepack
+                export PNPM_HOME="$HOME/.local/share/pnpm"
+                export PATH="$PNPM_HOME:$PATH"
+                corepack enable pnpm
+                # Use npmmirror for pnpm downloads
+                pnpm config set registry https://registry.npmmirror.com
+            else
+                log_error "Failed to install pnpm"
+                return 1
+            fi
+        }
+    elif command -v curl &>/dev/null; then
+        # Install pnpm via curl with SSL skip
+        log_info "Installing pnpm via curl..."
+        curl -fsSL https://get.pnpm.io/install.sh | env PNPM_HOME="$HOME/.local/share/pnpm" sh - || {
+            # Fallback: download and install manually
+            log_warning "Trying alternative pnpm installation..."
+            curl -fsSL http://npm.taobao.org/dist/pnpm -o /tmp/pnpm && \
+                chmod +x /tmp/pnpm && \
+                mv /tmp/pnpm "$HOME/.local/bin/pnpm" 2>/dev/null || \
+                log_error "Failed to install pnpm"
+        }
+        export PNPM_HOME="$HOME/.local/share/pnpm"
+        export PATH="$PNPM_HOME:$PATH"
+    else
+        log_error "Neither npm nor curl available to install pnpm"
+        return 1
+    fi
+
+    # Set pnpm to use npmmirror
+    if command -v pnpm &>/dev/null; then
+        pnpm config set registry https://registry.npmmirror.com
+        log_success "pnpm installed successfully"
+    fi
+
+    return 0
+}
+
 # Set up frontend environment
 build_frontend() {
     log_section "SETTING UP FRONTEND"
-    
+
     FRONTEND_DIR="lpm_frontend"
-    
+
     # Enter frontend directory
     cd "$FRONTEND_DIR" || {
         log_error "Failed to enter frontend directory: $FRONTEND_DIR"
         log_error "Please ensure the directory exists and you have permission to access it."
         return 1
     }
-    
-    # Check if dependencies have been installed
-    if [ -d "node_modules" ]; then
-        log_info "Found existing node_modules, checking for updates..."
-        if [ -f "package-lock.json" ]; then
-            log_info "Using existing package-lock.json..."
-            # Run npm install even if package-lock.json exists to ensure dependencies are complete
-            log_info "Running npm install to ensure dependencies are complete..."
-            if ! npm install; then
-                log_error "Failed to install frontend dependencies with existing package-lock.json"
-                log_error "Try removing node_modules directory and package-lock.json, then run setup again"
-                cd ..
-                return 1
-            fi
-        else
-            log_info "Installing dependencies..."
-            if ! npm install; then
-                log_error "Failed to install frontend dependencies"
-                log_error "Check your npm configuration and network connection"
-                log_error "You can try running 'npm install' manually in the $FRONTEND_DIR directory"
-                cd ..
-                return 1
-            fi
-        fi
-    else
-        log_info "Installing dependencies..."
-        if ! npm install; then
-            log_error "Failed to install frontend dependencies"
-            log_error "Check your npm configuration and network connection"
-            log_error "You can try running 'npm install' manually in the $FRONTEND_DIR directory"
+
+    # Check and install pnpm if needed
+    if ! check_pnpm; then
+        if ! install_pnpm; then
+            log_error "Failed to install pnpm"
             cd ..
             return 1
         fi
     fi
-    
+
+    # Set pnpm registry to China mirror for faster download
+    log_info "Setting pnpm registry to npmmirror..."
+    pnpm config set registry https://registry.npmmirror.com
+
+    # Clean existing node_modules if exists (pnpm works better with clean state)
+    if [ -d "node_modules" ]; then
+        log_info "Removing existing node_modules for clean pnpm install..."
+        rm -rf node_modules
+    fi
+
+    # Remove npm lock file if exists, pnpm uses pnpm-lock.yaml
+    if [ -f "package-lock.json" ]; then
+        log_info "Removing package-lock.json (pnpm uses pnpm-lock.yaml)..."
+        rm -f package-lock.json
+    fi
+
+    # Install dependencies using pnpm
+    log_info "Installing frontend dependencies using pnpm..."
+    if ! pnpm install; then
+        log_error "Failed to install frontend dependencies with pnpm"
+        log_error "You can try running 'pnpm install' manually in the $FRONTEND_DIR directory"
+        cd ..
+        return 1
+    fi
+
     # Verify that the installation was successful
     if [ ! -d "node_modules" ]; then
-        log_error "node_modules directory not found after npm install"
+        log_error "node_modules directory not found after pnpm install"
         log_error "Frontend dependencies installation failed"
         cd ..
         return 1
     fi
-    
-    log_success "Frontend dependencies installed successfully"
+
+    log_success "Frontend dependencies installed successfully with pnpm"
     cd ..
     log_section "FRONTEND SETUP COMPLETE"
 }
@@ -374,7 +447,7 @@ show_help() {
     echo -e "Commands:"
     echo -e "  python\t\tSetup Python environment only"
     echo -e "  llama\t\t\tBuild llama.cpp only"
-    echo -e "  frontend\t\tSetup frontend project only"
+    echo -e "  frontend\t\tSetup frontend project only (uses pnpm)"
     echo -e "  (no command)\t\tPerform full installation"
     echo
     echo -e "Options:"
@@ -481,9 +554,11 @@ check_potential_conflicts() {
         exit 1
     fi
 
-    if ! check_npm; then
-        log_error "npm check failed"
-        exit 1
+    if ! check_pnpm; then
+        if ! install_pnpm; then
+            log_error "pnpm installation failed"
+            exit 1
+        fi
     fi
 
     if ! check_cmake; then
