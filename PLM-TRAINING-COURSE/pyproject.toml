@@ -1,0 +1,62 @@
+[project]
+name = "second-me-course"
+version = "0.1.0"
+description = "Second Me后端复现 - 7天课程"
+requires-python = ">=3.10"
+dependencies = [
+    "flask>=3.0.0",
+    "openai>=1.50.0",
+    "python-multipart>=0.0.6",
+    "pdfplumber>=0.10.3",
+    "pydantic>=2.5.0",
+    "python-dotenv>=1.0.0",
+    "langchain>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "sentence-transformers>=3.0.0",
+    "chromadb>=0.4.22",
+    "tiktoken>=0.8.0",
+    "transformers>=4.47.0",
+    "torch>=2.5.0",
+    "peft>=0.14.0",
+    "trl>=0.13.0",
+    "llama-cpp-python>=0.2.0",
+    "sqlalchemy>=2.0.0",
+    "pymupdf>=1.23.7",
+    "scikit-learn>=1.3.0",
+    "aiohttp>=3.9.0",
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-mock>=3.14.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-mock>=3.14.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"
+python_functions = "test_*"
+asyncio_mode = "auto"
